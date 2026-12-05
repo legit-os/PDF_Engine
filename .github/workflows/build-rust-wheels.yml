@@ -1,0 +1,101 @@
+name: Build Rust Python wheels
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-native:
+    name: Build native extension (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            native_platform: windows_amd64
+          - os: ubuntu-latest
+            native_platform: linux_x86_64
+          - os: macos-latest
+            native_platform: macos_arm64
+          - os: macos-15-intel
+            native_platform: macos_x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release --out dist
+      - name: Extract prebuilt extension for runtime selection
+        shell: bash
+        run: |
+          python - "${{ matrix.native_platform }}" <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          platform_name = sys.argv[1]
+          wheel_path = next(pathlib.Path("dist").glob("*.whl"))
+          output_dir = pathlib.Path("native-out") / platform_name
+          output_dir.mkdir(parents=True, exist_ok=True)
+          binary_suffixes = (".pyd", ".so", ".dylib", ".dll")
+          with zipfile.ZipFile(wheel_path) as wheel:
+              binaries = [
+                  name for name in wheel.namelist()
+                  if pathlib.PurePosixPath(name).parent == pathlib.PurePosixPath("package")
+                  and pathlib.PurePosixPath(name).suffix.lower() in binary_suffixes
+              ]
+              if not any(pathlib.PurePosixPath(name).name.startswith("_page_index") for name in binaries):
+                  raise SystemExit(f"No _page_index extension found in {wheel_path}")
+              for name in binaries:
+                  (output_dir / pathlib.PurePosixPath(name).name).write_bytes(wheel.read(name))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.native_platform }}
+          path: native-out/
+
+  bundle-native-on-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-native
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: src/package/_native
+          merge-multiple: true
+      - name: Skip stale builds if main advanced during compilation
+        id: freshness
+        run: |
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "A newer main commit exists; its workflow will bundle the matching binaries."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Commit platform extensions to the main branch
+        if: steps.freshness.outputs.current == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/package/_native
+          if git diff --cached --quiet; then
+            echo "Native extensions are already up to date."
+            exit 0
+          fi
+          git commit -m "Update bundled native extensions [skip ci]"
+          git push
+
+
+

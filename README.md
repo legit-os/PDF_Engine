@@ -7,6 +7,7 @@
 4. Use models like PaddleOCR, GLM-OCR and Deepseek-OCR with ollama to convert images or handwritten PDFs to Searchable PDFs.
 5. You can split the pdf pages that are in "two page view" to "one page view".
 6. Download the PDF file (and optionally compress it to whatever size it is possible to compress).
+7. Build a searchable page index from PDF text/layout and create or import a table of contents.
 
 ## Requirements: 
 1. Ensure [UV](https://github.com/astral-sh/uv) is installed on your PC
@@ -23,17 +24,24 @@
    sudo apt-get install poppler-utils
    ```
 
+The PDF index core is written in Rust and built with Maturin and PDFium. The **Index** page can extract text/layout from the working PDF, suggest a TOC, import uploaded PDF bookmarks, edit entries, and search extracted page text. GitHub Actions builds the native extension for Windows, Linux, Apple Silicon macOS, and Intel macOS, then commits those binaries into `src/package/_native` on `main`. At runtime, Python selects the binary for the current OS and CPU. Users do not need Rust installed.
+
+Every push to `main` and every pull request builds the extension for the supported platforms. After a push to `main`, the workflow automatically commits the generated binaries. Wait for that bot commit to appear before installing the latest source.
+
 ## How to Use
 
-3. UV tool install method: (recommended)
+3. Install the app with UV (Python 3.14):
+
    ```bash
-   uv tool install git+https://github.com/legit-os/PDF_Engine.git -U
+   uv tool install --python 3.14 git+https://github.com/legit-os/PDF_Engine.git -U
    ```
 
-   Then Run:
+   Then run:
    ```bash
    pdfui
    ```
+
+The first main-branch push also needs GitHub Actions permission to write generated native files back to the repository. In **Settings → Actions → General → Workflow permissions**, allow read and write permissions for `GITHUB_TOKEN`. If main is protected, allow this workflow to push the generated commit or merge the generated `_native` files manually.
 
 4. Manually: (it may have problems)
    ### First Clone the repo:

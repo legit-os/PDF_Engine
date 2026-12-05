@@ -1,0 +1,17 @@
+[package]
+name = "pdf-page-index"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "_page_index"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = "0.29.3"
+pdfium-bundled = { version = "0.2.0", features = ["bundled"] }
+# pdfium-bundled embeds PDFium 8066; keep the binding API on the compatible 7881 baseline.
+pdfium-render = { version = "=0.9.3", default-features = false, features = ["pdfium_7881"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+

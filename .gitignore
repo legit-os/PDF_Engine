@@ -10,3 +10,7 @@ wheels/
 .venv
 src/package/models
 *.db
+/.uv-cache/
+/rust/page_index/target/
+/.pdfium-cache/
+*.pdb

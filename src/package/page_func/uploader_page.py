@@ -1,6 +1,7 @@
 import streamlit as st
 from PIL import Image
 import uuid
+from package.page_index import extract_pdf_bookmarks
 from package.utils import image_to_single_page_pdf, pdf_to_pages, PDFPage,get_pdf_from_pptx_managed
 from package.utils import get_uploader_key,check_up_keys,reset_keys
 
@@ -91,8 +92,14 @@ if uploader_selected == "PDF":
     if uploaded_pdfs:
         logger.markdown(":green[Processing pdf...]")
         pdf_bytes = uploaded_pdfs.read()
+        page_offset = len(st.session_state["pages"])
         pages = pdf_to_pages(pdf_bytes,logger=logger)
 
+        bookmarks = extract_pdf_bookmarks(pdf_bytes, page_offset=page_offset)
+        for bookmark in bookmarks:
+            local_page = bookmark["start_page"] - page_offset - 1
+            bookmark["page_id"] = pages[local_page]["page_id"]
+        st.session_state.setdefault("pdf_bookmarks", []).extend(bookmarks)
         st.session_state["pages"].extend(pages)
 
         reset_keys()

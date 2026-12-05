@@ -4,6 +4,7 @@ import streamlit as st
 
 from package.utils import merge_pdf_pages, reset_keys
 from package.utils.image_compressor import compress_pdf
+from package.utils.merger import add_toc_bookmarks
 
 reset_keys()
 
@@ -96,9 +97,36 @@ if has_current_merge:
         st.success(f"PDF Compressed to {final_size:.2f} KBs or {(final_size / 1024):.2f} MBs")
 
     st.subheader("Download")
+    saved_toc = st.session_state.get("page_index_saved_toc")
+    document_page_ids = tuple(str(page["page_id"]) for page in all_pages)
+    selected_output_page_ids = tuple(str(page["page_id"]) for page in selected_pages)
+    toc_is_current = bool(
+        saved_toc
+        and tuple(saved_toc.get("page_ids", ())) == document_page_ids
+        and saved_toc.get("toc")
+    )
+    include_toc = False
+    if toc_is_current:
+        include_toc = st.checkbox(
+            "Add saved TOC as PDF bookmarks",
+            value=True,
+            help="Bookmarks follow the selected pages and point to the matching pages in the exported PDF.",
+            key="export_include_saved_toc",
+        )
+    elif saved_toc:
+        st.caption("The saved TOC belongs to a different page set. Save a TOC for the current pages to include it.")
+
+    download_data = st.session_state["comp_pdf"]
+    if include_toc:
+        download_data = add_toc_bookmarks(
+            download_data,
+            saved_toc["toc"],
+            saved_toc["page_ids"],
+            selected_output_page_ids,
+        )
     st.download_button(
         label="Download Final PDF",
-        data=st.session_state["comp_pdf"],
+        data=download_data,
         file_name="merged_document.pdf",
         mime="application/pdf",
     )

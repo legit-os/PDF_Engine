@@ -10,6 +10,7 @@ Reorder_Page = st.Page(Path("page_func/Editor_page.py"),title="Editor")
 OCR_page = st.Page(Path("page_func/OCR_Maker.py"),title="OCR Engine")
 
 Compiler_page = st.Page(Path("page_func/downloader_page.py"),title="PDF Downloader")
+Index_Page = st.Page(Path("page_func/Index_page.py"),title="Index")
 
 Markdown_to_PDF_maker_page = st.Page(Path("page_func/pdf_page_maker.py"),title="PDF Writer")
 
@@ -27,6 +28,7 @@ nav = st.navigation([Uploader_Page,
                      Paddle_OCR_page,
                      Splitter_page,
                      MCP_server_page,
+                     Index_Page,
                      Compiler_page])
 
 nav.run()

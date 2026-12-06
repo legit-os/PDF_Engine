@@ -32,6 +32,7 @@ def rank_text_pages(
     query: str,
     required_keywords: list[str] | None = None,
     limit: int = 50,
+    page_titles: dict[int, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank extracted page text with Rust BM25 and Jaro-Winkler similarity."""
     documents = [
@@ -40,6 +41,7 @@ def rank_text_pages(
             "text": "\n".join(
                 str(block.get("text", "")) for block in page.get("blocks", [])
             ),
+            "title": " ".join((page_titles or {}).get(int(page.get("number", 0)), [])),
         }
         for page in extracted_pages
     ]

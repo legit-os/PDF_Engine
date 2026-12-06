@@ -240,6 +240,8 @@ fn suggest_toc_json(pages_json: &str) -> PyResult<String> {
 struct SearchDocument {
     page_number: PageNumber,
     text: String,
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -248,6 +250,7 @@ struct SearchHit {
     score: f32,
     bm25_score: f32,
     similarity_score: f32,
+    title_score: f32,
     matched_text: String,
 }
 
@@ -279,6 +282,10 @@ fn rank_text_search_json(
     let tokenized: Vec<Vec<String>> = documents
         .iter()
         .map(|document| search_tokens(&document.text))
+        .collect();
+    let title_tokens: Vec<Vec<String>> = documents
+        .iter()
+        .map(|document| search_tokens(&document.title))
         .collect();
     let eligible: Vec<usize> = tokenized
         .iter()
@@ -342,7 +349,8 @@ fn rank_text_search_json(
     for (index, bm25_score) in raw_scores {
         let (similarity_score, matched_text) =
             best_search_similarity(&query_tokens, &tokenized[index]);
-        if bm25_score == 0.0 && similarity_score < 0.78 {
+        let title_score = best_search_similarity(&query_tokens, &title_tokens[index]).0;
+        if bm25_score == 0.0 && similarity_score < 0.78 && title_score < 0.78 {
             continue;
         }
         let normalized_bm25 = if max_bm25 > 0.0 {
@@ -350,16 +358,18 @@ fn rank_text_search_json(
         } else {
             0.0
         };
-        let score = if single_term_query {
+        let content_score = if single_term_query {
             normalized_bm25 * 0.55 + similarity_score * 0.45
         } else {
             normalized_bm25 * 0.75 + similarity_score * 0.25
         };
+        let score = content_score + title_score * 0.5;
         hits.push(SearchHit {
             page_number: documents[index].page_number,
             score,
             bm25_score,
             similarity_score,
+            title_score,
             matched_text,
         });
     }

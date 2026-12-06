@@ -6,7 +6,7 @@ import uuid
 
 import streamlit as st
 
-from package.page_index import extract_pdf_document, rank_text_pages, validate_index
+from package.page_index import extract_pdf_bookmarks, extract_pdf_document, rank_text_pages, validate_index
 from package.utils import merge_pdf_pages
 from package.utils.pdf_to_image import pdf_page_to_image
 
@@ -97,13 +97,15 @@ def render_toc(nodes: list[dict]) -> str:
         end = int(node["end_page"])
         page_label = f"p. {start}" if start == end else f"pp. {start}–{end}"
         children = render_toc(node["children"])
-        items.append(
-            f'<li><div class="toc-row"><span>{title}</span>'
-            f'<span class="toc-pages">{page_label}</span></div>{children}</li>'
-        )
+        row = (f'<span class="toc-title">{title}</span>'
+               f'<span class="toc-pages">{page_label}</span>')
+        if children:
+            items.append(f'<li><details><summary>{row}</summary>{children}</details></li>')
+        else:
+            items.append(f'<li><div class="toc-row">{row}</div></li>')
     if not items:
         return ""
-    return "<ul>" + "".join(items) + "</ul>"
+    return '<ul class="toc-list">' + "".join(items) + "</ul>"
 
 
 def flatten_toc_options(
@@ -133,6 +135,18 @@ def collect_section_pages(node: dict, selected_pages: set[int] | None = None) ->
     return selected_pages
 
 
+def titles_by_page(nodes: list[dict]) -> dict[int, list[str]]:
+    titles: dict[int, list[str]] = {}
+    def visit(items: list[dict], ancestors: tuple[str, ...] = ()) -> None:
+        for node in items:
+            path = ancestors + (str(node["title"]),)
+            for number in range(max(1, int(node["start_page"])), min(page_count, int(node["end_page"])) + 1):
+                titles.setdefault(number, []).extend(path)
+            visit(node.get("children", []), path)
+    visit(nodes)
+    return titles
+
+
 def find_title_matches(nodes: list[dict], query: str, title_path: tuple[str, ...] = ()) -> list[dict]:
     matches: list[dict] = []
     query_folded = query.casefold()
@@ -148,11 +162,33 @@ def find_title_matches(nodes: list[dict], query: str, title_path: tuple[str, ...
     return matches
 
 
+def get_document_toc(pdf_bytes: bytes) -> list[dict]:
+    """Prefer original upload bookmarks, which survive page splitting in session state."""
+    page_number_by_id = {str(page["page_id"]): number for number, page in enumerate(pages, start=1)}
+    saved_bookmarks = st.session_state.get("pdf_bookmarks", [])
+    rows = []
+    for bookmark in saved_bookmarks:
+        page_number = page_number_by_id.get(str(bookmark.get("page_id", "")))
+        title = str(bookmark.get("title", "")).strip()
+        if page_number is None or not title:
+            continue
+        rows.append({
+            "title": title,
+            "level": max(1, int(bookmark.get("level", 1))),
+            "start_page": page_number,
+            "end_page": page_number,
+            "keywords": "",
+        })
+    return rows or extract_pdf_bookmarks(pdf_bytes)
+
+
 st.subheader("1. Extract text")
 if st.button("Extract Text", type="primary", use_container_width=True):
     try:
         with st.spinner("Extracting text and layout from PDF pages..."):
-            extracted = extract_pdf_document(merge_pdf_pages(pages))
+            pdf_bytes = merge_pdf_pages(pages)
+            extracted = extract_pdf_document(pdf_bytes)
+            extracted["source_toc"] = get_document_toc(pdf_bytes)
         st.session_state["page_index_extraction"] = extracted
         st.session_state["page_index_page_ids"] = page_ids
         st.session_state.pop("page_index_created", None)
@@ -164,10 +200,23 @@ if st.button("Extract Text", type="primary", use_container_width=True):
         st.error(f"Text extraction failed: {exc}")
 
 extraction = st.session_state.get("page_index_extraction")
+extraction_is_current = extraction is not None and st.session_state.get("page_index_page_ids") == page_ids
 if extraction:
     extracted_pages = extraction.get("pages", [])
+    source_toc = extraction.get("source_toc", [])
     text_block_count = sum(len(page.get("blocks", [])) for page in extracted_pages)
     st.caption(f"Ready · {len(extracted_pages)} pages · {text_block_count} text lines")
+    if source_toc:
+        st.success(f"Detected an existing PDF table of contents with {len(source_toc)} entries.")
+        if st.button("Use detected PDF table of contents", disabled=not extraction_is_current):
+            st.session_state["page_index_toc_rows"] = source_toc
+            st.session_state.pop("page_index_saved_toc", None)
+            st.session_state.pop("page_index_search_results", None)
+            st.session_state["page_index_created"] = True
+            st.session_state["page_index_source_page_ids"] = page_ids
+            st.rerun()
+    else:
+        st.info("No embedded PDF table of contents was detected. Auto Index can build one from headings.")
     with st.expander("Preview extracted text"):
         preview_pages = extracted_pages[:3]
         for page in preview_pages:
@@ -179,7 +228,6 @@ if extraction:
 
 st.subheader("2. Create index")
 manual_col, auto_col = st.columns(2)
-extraction_is_current = extraction is not None and st.session_state.get("page_index_page_ids") == page_ids
 with manual_col:
     st.caption("Start with a blank table of contents and add sections yourself.")
     if st.button("Create Index Manually", use_container_width=True):
@@ -248,14 +296,33 @@ if index_is_current:
         toc_tree = make_toc_tree(rows)
         if toc_tree:
             toc_html = render_toc(toc_tree)
-            st.markdown(
-                "<style>.pdf-index ul{list-style:none;padding-left:1.25rem;margin:.35rem 0;}"
-                ".pdf-index>ul{padding-left:0}.pdf-index li{margin:.15rem 0;}"
-                ".pdf-index .toc-row{display:flex;justify-content:space-between;gap:1rem;"
-                "padding:.45rem .7rem;border-bottom:1px solid #ddd;}"
-                ".pdf-index .toc-pages{white-space:nowrap;color:#777;}</style>"
-                f'<div class="pdf-index">{toc_html}</div>',
-                unsafe_allow_html=True,
+            st.html(
+                "<style>"
+                ".pdf-index{--toc-line:rgba(128,128,128,.22);--toc-surface:rgba(128,128,128,.07);"
+                "--toc-hover:rgba(128,128,128,.14);font-family:inherit;}"
+                ".pdf-index .toc-list{list-style:none;padding:0;margin:0;}"
+                ".pdf-index .toc-list .toc-list{margin:.15rem 0 .35rem .85rem;padding-left:.8rem;"
+                "border-left:1px solid var(--toc-line);}"
+                ".pdf-index li{list-style:none;margin:.25rem 0;}"
+                ".pdf-index details,.pdf-index .toc-row{border:1px solid var(--toc-line);"
+                "border-radius:.65rem;background:var(--toc-surface);overflow:hidden;}"
+                ".pdf-index summary{display:flex;align-items:center;gap:.8rem;padding:.75rem .9rem;"
+                "cursor:pointer;list-style:none;transition:background .15s ease;}"
+                ".pdf-index summary::-webkit-details-marker{display:none;}"
+                ".pdf-index summary::marker{content:'';}"
+                ".pdf-index summary:hover,.pdf-index .toc-row:hover{background:var(--toc-hover);}"
+                ".pdf-index summary::after{content:'⌄';margin-left:0;width:1.5rem;flex:none;"
+                "text-align:right;font-size:1.15rem;line-height:1;color:inherit;opacity:.7;"
+                "transition:transform .15s ease;}"
+                ".pdf-index details[open]>summary::after{transform:rotate(180deg);}"
+                ".pdf-index .toc-row::after{content:'';width:1.5rem;flex:none;}"
+                ".pdf-index .toc-row{display:flex;align-items:center;gap:.8rem;padding:.7rem .9rem;}"
+                ".pdf-index .toc-title{font-weight:550;line-height:1.4;}"
+                ".pdf-index .toc-pages{margin-left:auto;white-space:nowrap;color:inherit;opacity:.68;"
+                "font-size:.88rem;}"
+                ".pdf-index details[open]>summary .toc-title{font-weight:650;}"
+                "</style>"
+                f'<div class="pdf-index">{toc_html}</div>'
             )
         else:
             st.info("No sections yet. Add a section using the form above.")
@@ -294,6 +361,7 @@ if index_is_current or extraction_is_current:
         key="page_index_search_scope",
     )
     section_options = flatten_toc_options(toc_tree) if index_is_current else []
+    page_title_map = titles_by_page(toc_tree) if index_is_current else {}
     section_labels = {key: label for key, label, _ in section_options}
     section_nodes = {key: node for key, _, node in section_options}
     selected_sections: list[str] = []
@@ -355,7 +423,9 @@ if index_is_current or extraction_is_current:
                 st.session_state["page_index_search_results"] = {
                     "scope": search_scope,
                     "query": query,
-                    "matches": rank_text_pages(scoped_pages, query, required_keywords, int(result_limit)),
+                    "matches": rank_text_pages(
+                        scoped_pages, query, required_keywords, int(result_limit), page_title_map
+                    ),
                 }
         elif not extraction_is_current:
             st.warning("Extract text from the current pages before running a full search.")
@@ -364,7 +434,7 @@ if index_is_current or extraction_is_current:
                 "scope": search_scope,
                 "query": query,
                 "matches": rank_text_pages(
-                    extraction.get("pages", []), query, required_keywords, int(result_limit)
+                    extraction.get("pages", []), query, required_keywords, int(result_limit), page_title_map
                 ),
             }
 
@@ -402,6 +472,7 @@ if index_is_current or extraction_is_current:
                     st.caption(
                         f"BM25 {match['bm25_score']:.3f} · "
                         f"similarity {match['similarity_score']:.3f} · "
+                        f"title {match['title_score']:.3f} · "
                         f"closest text: {match['matched_text']}"
                     )
                     preview_col, text_col = st.columns([1, 1])
